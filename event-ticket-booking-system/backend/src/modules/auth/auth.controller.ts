@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { formatZodError } from '../../common/validation/zod-error';
 import {
   DuplicateEmailError,
   InvalidCredentialsError,
@@ -11,13 +12,7 @@ export async function register(request: Request, response: Response): Promise<vo
   const result = registerSchema.safeParse(request.body);
 
   if (!result.success) {
-    response.status(400).json({
-      error: 'Validation failed',
-      details: result.error.issues.map((issue) => ({
-        path: issue.path.join('.'),
-        message: issue.message,
-      })),
-    });
+    response.status(400).json(formatZodError(result.error));
     return;
   }
 
@@ -38,13 +33,7 @@ export async function login(request: Request, response: Response): Promise<void>
   const result = loginSchema.safeParse(request.body);
 
   if (!result.success) {
-    response.status(400).json({
-      error: 'Validation failed',
-      details: result.error.issues.map((issue) => ({
-        path: issue.path.join('.'),
-        message: issue.message,
-      })),
-    });
+    response.status(400).json(formatZodError(result.error));
     return;
   }
 

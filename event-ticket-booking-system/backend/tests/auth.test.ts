@@ -1,14 +1,32 @@
+import bcrypt from 'bcrypt';
 import jwt, { type JwtPayload } from 'jsonwebtoken';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../src/app';
 import { cleanupAuthTestData, findEmailTables, testPool } from './setup';
+import { getJwtConfig } from '../src/modules/auth/auth.service';
 
 const validRegistration = {
   name: 'Ada Lovelace',
   email: 'ada.lovelace@example.com',
   password: 'SecurePass123!',
 };
+
+function expirationSeconds(value: string): number {
+  const match = /^([1-9]\d*)(s|m|h|d)$/.exec(value);
+  if (!match) {
+    throw new Error('Unsupported JWT expiration format');
+  }
+
+  const amount = match[1];
+  const unit = match[2];
+  if (!amount || !unit) {
+    throw new Error('Unsupported JWT expiration format');
+  }
+
+  const multipliers: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
+  return Number(amount) * (multipliers[unit] ?? 0);
+}
 
 describe('Authentication', () => {
   beforeAll(async () => {
@@ -27,7 +45,7 @@ describe('Authentication', () => {
     await testPool.end();
   });
 
-  it('AUTH-01: registers a valid user and persists it in PostgreSQL', async () => {
+  it('AUTH-01: registers a valid user and persists a bcrypt hash in PostgreSQL', async () => {
     const response = await request(app).post('/api/auth/register').send(validRegistration);
 
     expect(response.status).toBe(201);
@@ -45,16 +63,26 @@ describe('Authentication', () => {
     expect(emailTables.length).toBeGreaterThan(0);
 
     let persistedUserCount = 0;
+    let storedHash: string | undefined;
+
     for (const tableName of emailTables) {
       const quotedTable = `"${tableName.replaceAll('"', '""')}"`;
-      const result = await testPool.query<{ count: number }>(
-        `SELECT COUNT(*)::int AS count FROM ${quotedTable} WHERE "email" = $1`,
+      const result = await testPool.query<{ count: number; passwordHash: string }>(
+        `SELECT COUNT(*)::int AS count, MIN("passwordHash") AS "passwordHash"
+         FROM ${quotedTable} WHERE "email" = $1`,
         [validRegistration.email],
       );
       persistedUserCount += result.rows[0]?.count ?? 0;
+      storedHash = result.rows[0]?.passwordHash;
     }
 
     expect(persistedUserCount).toBe(1);
+    expect(storedHash).toBeTypeOf('string');
+    expect(storedHash).not.toBe(validRegistration.password);
+    expect(storedHash).toMatch(/^\$2[aby]\$/);
+
+    const passwordMatches = await bcrypt.compare(validRegistration.password, storedHash as string);
+    expect(passwordMatches).toBe(true);
   });
 
   it('AUTH-02: rejects duplicate email registration', async () => {
@@ -104,7 +132,7 @@ describe('Authentication', () => {
     }));
   });
 
-  it('AUTH-04: logs in valid credentials and returns a valid signed JWT', async () => {
+  it('AUTH-04: logs in valid credentials and returns a valid HS256 JWT', async () => {
     await request(app).post('/api/auth/register').send(validRegistration);
 
     const response = await request(app).post('/api/auth/login').send({
@@ -120,12 +148,20 @@ describe('Authentication', () => {
     const secret = process.env.JWT_SECRET;
     expect(secret).toBeTruthy();
 
-    const payload = jwt.verify(response.body.token as string, secret as string) as JwtPayload;
+    const decodedHeader = jwt.decode(response.body.token as string, { complete: true })?.header;
+    expect(decodedHeader?.alg).toBe('HS256');
+
+    const payload = jwt.verify(response.body.token as string, secret as string, {
+      algorithms: ['HS256'],
+    }) as JwtPayload;
 
     expect(payload.sub).toBeDefined();
     expect(payload.email).toBe(validRegistration.email);
     expect(payload.iat).toBeTypeOf('number');
     expect(payload.exp).toBeTypeOf('number');
+
+    const expiresIn = process.env.JWT_EXPIRES_IN ?? '1h';
+    expect((payload.exp as number) - (payload.iat as number)).toBe(expirationSeconds(expiresIn));
   });
 
   it('AUTH-05: rejects login with an incorrect password', async () => {
@@ -140,5 +176,32 @@ describe('Authentication', () => {
     expect(response.body).toEqual(expect.objectContaining({
       error: expect.any(String),
     }));
+  });
+
+  it('rejects missing, placeholder, weak, and invalid JWT configuration', () => {
+    const originalSecret = process.env.JWT_SECRET;
+    const originalExpiresIn = process.env.JWT_EXPIRES_IN;
+
+    try {
+      delete process.env.JWT_SECRET;
+      expect(() => getJwtConfig()).toThrow('JWT_SECRET is required');
+
+      process.env.JWT_SECRET = 'replace-with-a-long-random-secret';
+      process.env.JWT_EXPIRES_IN = '1h';
+      expect(() => getJwtConfig()).toThrow('known placeholder');
+
+      process.env.JWT_SECRET = 'too-short';
+      expect(() => getJwtConfig()).toThrow('at least 32 characters');
+
+      process.env.JWT_SECRET = 'a'.repeat(32);
+      process.env.JWT_EXPIRES_IN = 'invalid';
+      expect(() => getJwtConfig()).toThrow('supported duration');
+    } finally {
+      if (originalSecret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = originalSecret;
+
+      if (originalExpiresIn === undefined) delete process.env.JWT_EXPIRES_IN;
+      else process.env.JWT_EXPIRES_IN = originalExpiresIn;
+    }
   });
 });

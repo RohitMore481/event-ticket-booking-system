@@ -1,7 +1,9 @@
 import bcrypt from 'bcrypt';
-import jwt, { type SignOptions } from 'jsonwebtoken';
 import { prisma } from '../../common/database/prisma';
+import { signAuthToken } from './jwt.config';
 import type { LoginInput, RegisterInput } from './validators/auth.validators';
+
+export { getJwtConfig, signAuthToken, verifyAuthToken } from './jwt.config';
 
 export class DuplicateEmailError extends Error {
   constructor() {
@@ -13,20 +15,6 @@ export class InvalidCredentialsError extends Error {
   constructor() {
     super('Invalid email or password');
   }
-}
-
-function getJwtConfig(): { secret: string; expiresIn: SignOptions['expiresIn'] } {
-  const secret = process.env.JWT_SECRET;
-  const expiresIn = process.env.JWT_EXPIRES_IN;
-
-  if (!secret) {
-    throw new Error('JWT_SECRET is required');
-  }
-  if (!expiresIn) {
-    throw new Error('JWT_EXPIRES_IN is required');
-  }
-
-  return { secret, expiresIn: expiresIn as SignOptions['expiresIn'] };
 }
 
 export async function registerUser(input: RegisterInput) {
@@ -77,12 +65,7 @@ export async function loginUser(input: LoginInput) {
     throw new InvalidCredentialsError();
   }
 
-  const { secret, expiresIn } = getJwtConfig();
-  const token = jwt.sign(
-    { sub: user.id, email: user.email },
-    secret,
-    { expiresIn },
-  );
+  const token = signAuthToken({ sub: user.id, email: user.email });
 
   return { token, user: { id: user.id, name: user.name, email: user.email, role: user.role } };
 }
