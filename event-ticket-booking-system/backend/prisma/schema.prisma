@@ -17,3 +17,23 @@ model User {
 
   @@map("users")
 }
+
+model Event {
+  id            String   @id @default(cuid())
+  eventCode     String   @unique
+  name          String
+  venue         String
+  category      String
+  dateTime      DateTime
+  ticketPrice   Float
+  availableSeats Int
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([name])
+  @@index([venue])
+  @@index([category])
+  @@index([dateTime])
+  @@index([ticketPrice])
+  @@map("events")
+}
