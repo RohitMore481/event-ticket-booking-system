@@ -457,6 +457,46 @@ describe('Event Management', () => {
     expect(response.status).toBe(404);
     expect(response.body).toEqual(expect.objectContaining({ error: expect.any(String) }));
   });
+
+  it('rejects normal users updating or deleting events', async () => {
+    const admin = await createAccount('ADMIN');
+    const user = await createAccount('USER');
+
+    const createResponse = await request(app)
+      .post('/api/events')
+      .set(authHeaders(admin.token))
+      .send(eventPayload());
+    expect(createResponse.status).toBe(201);
+
+    const event = eventFromBody(createResponse.body);
+
+    const updateResponse = await request(app)
+      .put(`/api/events/${event.id as string}`)
+      .set(authHeaders(user.token))
+      .send({ name: 'Unauthorized Update' });
+    expect(updateResponse.status).toBe(403);
+
+    const deleteResponse = await request(app)
+      .delete(`/api/events/${event.id as string}`)
+      .set(authHeaders(user.token));
+    expect(deleteResponse.status).toBe(403);
+  });
+
+  it('rejects invalid combined search ranges', async () => {
+    const user = await createAccount('USER');
+
+    const priceResponse = await request(app)
+      .get('/api/events/search')
+      .query({ minPrice: 600, maxPrice: 300 })
+      .set(authHeaders(user.token));
+    expect(priceResponse.status).toBe(400);
+
+    const dateResponse = await request(app)
+      .get('/api/events/search')
+      .query({ startDate: futureDate(10), endDate: futureDate(5) })
+      .set(authHeaders(user.token));
+    expect(dateResponse.status).toBe(400);
+  });
 });
 
 function payloadName(body: Record<string, unknown>): string {

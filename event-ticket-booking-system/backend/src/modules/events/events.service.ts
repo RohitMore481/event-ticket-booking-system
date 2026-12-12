@@ -24,8 +24,20 @@ function generateEventCode(): string {
   return crypto.randomBytes(6).toString('hex').toUpperCase();
 }
 
-function isUniqueConstraintError(error: unknown): boolean {
-  return (error as { code?: string }).code === 'P2002';
+function isEventCodeUniqueConstraintError(error: unknown): boolean {
+  const prismaError = error as {
+    code?: string;
+    meta?: { target?: string | string[] };
+  };
+
+  if (prismaError.code !== 'P2002') return false;
+
+  const target = prismaError.meta?.target;
+  if (target === undefined) return true;
+
+  return Array.isArray(target)
+    ? target.includes('eventCode')
+    : target === 'eventCode';
 }
 
 export async function createEvent(input: CreateEventInput) {
@@ -43,7 +55,7 @@ export async function createEvent(input: CreateEventInput) {
         },
       });
     } catch (error) {
-      if (isUniqueConstraintError(error)) {
+      if (isEventCodeUniqueConstraintError(error)) {
         continue;
       }
       throw error;
@@ -76,7 +88,7 @@ export async function updateEvent(id: string, input: UpdateEventInput) {
       data,
     });
   } catch (error) {
-    if (isUniqueConstraintError(error)) {
+    if (isEventCodeUniqueConstraintError(error)) {
       throw new DuplicateEventCodeError();
     }
 

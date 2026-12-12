@@ -1,5 +1,4 @@
 import type { NextFunction, Request, Response } from 'express';
-import type { JwtPayload } from 'jsonwebtoken';
 import { prisma } from '../database/prisma';
 import { verifyAuthToken } from '../../modules/auth/jwt.config';
 
