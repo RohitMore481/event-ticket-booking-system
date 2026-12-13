@@ -41,3 +41,13 @@ export async function cleanupEventTestData(): Promise<void> {
     await testPool.query('TRUNCATE TABLE "events" CASCADE');
   }
 }
+
+export async function cleanupBookingTestData(): Promise<void> {
+  const result = await testPool.query<{ exists: boolean }>(
+    `SELECT to_regclass('public.bookings') IS NOT NULL AS exists`,
+  );
+
+  if (result.rows[0]?.exists) {
+    await testPool.query('TRUNCATE TABLE "bookings" CASCADE');
+  }
+}
