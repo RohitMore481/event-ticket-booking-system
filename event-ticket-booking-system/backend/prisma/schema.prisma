@@ -14,6 +14,7 @@ model User {
   role         String   @default("USER")
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+  bookings     Booking[]
 
   @@map("users")
 }
@@ -29,6 +30,7 @@ model Event {
   availableSeats Int
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+  bookings      Booking[]
 
   @@index([name])
   @@index([venue])
@@ -36,4 +38,29 @@ model Event {
   @@index([dateTime])
   @@index([ticketPrice])
   @@map("events")
+}
+
+enum BookingStatus {
+  CONFIRMED
+  CANCELLED
+}
+
+model Booking {
+  id            String        @id @default(cuid())
+  userId        String
+  eventId       String
+  quantity      Int
+  priceSnapshot Float
+  totalPrice    Float
+  status        BookingStatus @default(CONFIRMED)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  cancelledAt   DateTime?
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event         Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([eventId])
+  @@index([status])
+  @@map("bookings")
 }
