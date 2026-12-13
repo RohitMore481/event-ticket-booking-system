@@ -126,11 +126,12 @@ export function EventsPage() {
   return (
     <section>
       <div className="page-heading">
-        <div><p className="eyebrow">Discover</p><h1>Upcoming events</h1></div>
-        <button className="secondary-button" type="button" onClick={() => void loadEvents(false)}>Refresh</button>
+        <div><p className="eyebrow">Discover</p><h1>Upcoming events</h1><p className="page-description">Find an event and reserve your seats.</p></div>
+        <button className="secondary-button refresh-button" type="button" onClick={() => void loadEvents(false)}>Refresh</button>
       </div>
 
       <form className="filters" onSubmit={applyFilters}>
+        <div className="filter-heading"><div><span className="section-kicker">Search</span><h2>Filter events</h2></div></div>
         <label>Event name<input value={name} onChange={(event) => setName(event.target.value)} /></label>
         <label>Venue<input value={venue} onChange={(event) => setVenue(event.target.value)} /></label>
         <label>Category<input value={category} onChange={(event) => setCategory(event.target.value)} /></label>
@@ -143,7 +144,7 @@ export function EventsPage() {
 
       {loading && <p className="state-message">Loading events…</p>}
       {!loading && error && <p className="alert alert-error" role="alert">{error}</p>}
-      {!loading && !error && events.length === 0 && <p className="state-message">No upcoming events found.</p>}
+      {!loading && !error && events.length === 0 && <div className="empty-state"><span className="empty-state-icon" aria-hidden="true">EV</span><h2>No upcoming events found</h2><p>Try adjusting your filters or refresh to check again.</p></div>}
 
       <div className="event-grid">
         {events.map((event) => {

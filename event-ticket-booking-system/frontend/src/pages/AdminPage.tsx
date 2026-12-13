@@ -109,7 +109,7 @@ export function AdminPage() {
 
   return (
     <section>
-      <div className="page-heading"><div><p className="eyebrow">Administration</p><h1>Event management</h1></div></div>
+      <div className="page-heading"><div><p className="eyebrow">Administration</p><h1>Event management</h1><p className="page-description">Create, update, and maintain the event catalog.</p></div></div>
       {error && <p className="alert alert-error" role="alert">{error}</p>}
       <form className="admin-form" onSubmit={submit}>
         <h2>{editingId ? 'Update event' : 'Create event'}</h2>
@@ -125,6 +125,7 @@ export function AdminPage() {
         </div>
       </form>
 
+      <div className="section-heading"><div><span className="section-kicker">Catalog</span><h2>Managed events</h2></div></div>
       {loading ? <p className="state-message">Loading events…</p> : (
         <div className="event-grid">
           {events.map((event) => (

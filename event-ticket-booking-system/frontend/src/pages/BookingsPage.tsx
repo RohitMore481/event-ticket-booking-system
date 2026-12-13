@@ -80,10 +80,10 @@ export function BookingsPage() {
 
   return (
     <section>
-      <div className="page-heading"><div><p className="eyebrow">Tickets</p><h1>My bookings</h1></div><button className="secondary-button" type="button" onClick={() => void loadBookings()}>Refresh</button></div>
+      <div className="page-heading"><div><p className="eyebrow">Tickets</p><h1>My bookings</h1><p className="page-description">Review upcoming plans and manage cancellations.</p></div><button className="secondary-button refresh-button" type="button" onClick={() => void loadBookings()}>Refresh</button></div>
       {loading && <p className="state-message">Loading bookings…</p>}
       {!loading && error && <p className="alert alert-error" role="alert">{error}</p>}
-      {!loading && !error && bookings.length === 0 && <p className="state-message">You have no bookings yet.</p>}
+      {!loading && !error && bookings.length === 0 && <div className="empty-state"><span className="empty-state-icon" aria-hidden="true">TK</span><h2>You have no bookings yet</h2><p>Browse upcoming events to reserve your first tickets.</p></div>}
       <div className="booking-list">
         {bookings.map((booking) => {
           const eventStarted = booking.event ? new Date(booking.event.dateTime).getTime() <= now : false;

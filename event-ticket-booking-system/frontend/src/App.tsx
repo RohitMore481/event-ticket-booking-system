@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import './App.css';
+import './theme.css';
 import { Layout } from './components/Layout';
 import { getSessionUser, isAuthenticated } from './auth/session';
 import { navigate } from './navigation';

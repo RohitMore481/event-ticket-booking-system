@@ -41,8 +41,11 @@ export function LoginPage() {
 
   return (
     <section className="auth-card">
-      <h1>Sign in</h1>
-      <p className="muted">Access your ticket dashboard</p>
+      <div className="auth-card-header">
+        <span className="auth-kicker">Welcome back</span>
+        <h1>Sign in</h1>
+        <p className="muted">Access your TicketHub dashboard</p>
+      </div>
       <form onSubmit={submit} noValidate>
         <label htmlFor="email">Email</label>
         <input id="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
@@ -55,7 +58,7 @@ export function LoginPage() {
         {errors.form && <p className="alert alert-error" role="alert">{errors.form}</p>}
         <button className="primary-button" type="submit" disabled={submitting}>{submitting ? 'Signing in…' : 'Sign in'}</button>
       </form>
-      <p>New here? <button className="link-button" type="button" onClick={() => navigate('/register')}>Create an account</button></p>
+      <div className="auth-footer"><span>New here?</span> <button className="link-button" type="button" onClick={() => navigate('/register')}>Create an account</button></div>
     </section>
   );
 }

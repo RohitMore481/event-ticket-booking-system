@@ -42,8 +42,11 @@ export function RegisterPage() {
 
   return (
     <section className="auth-card">
-      <h1>Create account</h1>
-      <p className="muted">Register for event ticket booking</p>
+      <div className="auth-card-header">
+        <span className="auth-kicker">Join TicketHub</span>
+        <h1>Create account</h1>
+        <p className="muted">Register for event ticket booking</p>
+      </div>
       <form onSubmit={submit} noValidate>
         <label htmlFor="name">Name</label>
         <input id="name" value={name} onChange={(event) => setName(event.target.value)} />
@@ -60,7 +63,7 @@ export function RegisterPage() {
         {errors.form && <p className="alert alert-error" role="alert">{errors.form}</p>}
         <button className="primary-button" type="submit" disabled={submitting}>{submitting ? 'Creating…' : 'Create account'}</button>
       </form>
-      <p>Already registered? <button className="link-button" type="button" onClick={() => navigate('/login')}>Sign in</button></p>
+      <div className="auth-footer"><span>Already registered?</span> <button className="link-button" type="button" onClick={() => navigate('/login')}>Sign in</button></div>
     </section>
   );
 }
