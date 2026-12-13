@@ -11,6 +11,7 @@ export function RegisterPage() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
     const nextErrors: typeof errors = {};
     if (!name.trim()) nextErrors.name = 'Name is required';
     if (!email.trim()) nextErrors.email = 'Email is required';
@@ -23,7 +24,17 @@ export function RegisterPage() {
       await authApi.register(name, email, password);
       navigate('/login');
     } catch (error) {
-      setErrors({ form: error instanceof ApiError ? error.message : 'Unable to create account' });
+      if (error instanceof ApiError && error.details.length > 0) {
+        const fieldErrors: typeof errors = {};
+        for (const detail of error.details) {
+          if (detail.path === 'name') fieldErrors.name = detail.message;
+          if (detail.path === 'email') fieldErrors.email = detail.message;
+          if (detail.path === 'password') fieldErrors.password = detail.message;
+        }
+        setErrors(fieldErrors);
+      } else {
+        setErrors({ form: error instanceof ApiError ? error.message : 'Unable to create account' });
+      }
     } finally {
       setSubmitting(false);
     }

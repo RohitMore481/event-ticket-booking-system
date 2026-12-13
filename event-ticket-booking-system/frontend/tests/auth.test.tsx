@@ -91,8 +91,26 @@ describe('Authentication UI', () => {
     expect(await screen.findByText(/invalid email or password/i)).toBeInTheDocument();
   });
 
+  it('displays backend Zod field validation errors', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      error: 'Validation failed',
+      details: [{ path: 'email', message: 'A valid email is required' }],
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } })));
+
+    window.history.pushState({}, '', '/login');
+    render(<App />);
+    const user = userEvent.setup();
+
+    await user.type(screen.getByLabelText(/email/i), 'bad@example.com');
+    await user.type(screen.getByLabelText(/password/i), 'SecurePass123!');
+    await user.click(screen.getByRole('button', { name: /sign in/i }));
+
+    expect(await screen.findByText(/valid email is required/i)).toBeInTheDocument();
+  });
+
   it('logout clears the authenticated session', async () => {
     localStorage.setItem('auth_token', 'test-jwt');
+    localStorage.setItem('auth_user', JSON.stringify({ id: '1', name: 'Ada', email: 'ada@example.com', role: 'USER' }));
     window.history.pushState({}, '', '/events');
     render(<App />);
     const user = userEvent.setup();

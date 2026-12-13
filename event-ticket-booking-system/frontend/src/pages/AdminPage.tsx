@@ -12,6 +12,25 @@ export function AdminPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    const timeoutId = window.setTimeout(() => {
+      void (async () => {
+        setLoading(true);
+        setError('');
+        try {
+          const result = await eventsApi.list();
+          setEvents(result.events);
+        } catch (loadError) {
+          setError(loadError instanceof ApiError ? loadError.message : 'Unable to load events');
+        } finally {
+          setLoading(false);
+        }
+      })();
+    }, 0);
+
+    return () => window.clearTimeout(timeoutId);
+  }, []);
+
   async function loadEvents() {
     setLoading(true);
     setError('');
@@ -24,8 +43,6 @@ export function AdminPage() {
       setLoading(false);
     }
   }
-
-  useEffect(() => { void loadEvents(); }, []);
 
   function edit(event: Event) {
     setEditingId(event.id);

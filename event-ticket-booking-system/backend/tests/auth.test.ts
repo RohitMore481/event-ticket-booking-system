@@ -178,6 +178,24 @@ describe('Authentication', () => {
     }));
   });
 
+  it('rejects an expired JWT for a protected endpoint', async () => {
+    const secret = process.env.JWT_SECRET;
+    expect(secret).toBeTruthy();
+
+    const expiredToken = jwt.sign(
+      { sub: '00000000-0000-0000-0000-000000000000', email: 'expired@example.com' },
+      secret as string,
+      { algorithm: 'HS256', expiresIn: -1 },
+    );
+
+    const response = await request(app)
+      .get('/api/events')
+      .set('Authorization', `Bearer ${expiredToken}`);
+
+    expect(response.status).toBe(401);
+    expect(response.body.error).toBe('Invalid or expired token');
+  });
+
   it('rejects missing, placeholder, weak, and invalid JWT configuration', () => {
     const originalSecret = process.env.JWT_SECRET;
     const originalExpiresIn = process.env.JWT_EXPIRES_IN;

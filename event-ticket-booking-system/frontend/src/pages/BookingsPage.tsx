@@ -1,38 +1,79 @@
-import { useEffect, useState } from 'react';
-import { ApiError, bookingsApi, eventsApi } from '../api/client';
+import { useEffect, useRef, useState } from 'react';
+import { ApiError, bookingsApi } from '../api/client';
 import type { Booking } from '../types/api';
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
+}
 
 export function BookingsPage() {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [cancelling, setCancelling] = useState<Record<string, boolean>>({});
+  const [now] = useState(() => Date.now());
+  const requestSequence = useRef(0);
+  const activeRequest = useRef<AbortController | null>(null);
+  const cancellationLocks = useRef<Set<string>>(new Set());
 
   async function loadBookings() {
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const sequence = ++requestSequence.current;
     setLoading(true);
     setError('');
     try {
-      const result = await bookingsApi.list();
-      setBookings(result.bookings);
+      const result = await bookingsApi.list({ signal: controller.signal });
+      if (sequence === requestSequence.current) setBookings(Array.isArray(result.bookings) ? result.bookings : []);
     } catch (loadError) {
-      setError(loadError instanceof ApiError ? loadError.message : 'Unable to load bookings');
+      if (!isAbortError(loadError) && sequence === requestSequence.current) {
+        setError(loadError instanceof ApiError ? loadError.message : 'Unable to load bookings');
+      }
     } finally {
-      setLoading(false);
+      if (sequence === requestSequence.current) setLoading(false);
     }
   }
 
-  useEffect(() => { void loadBookings(); }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const sequence = ++requestSequence.current;
+    const timeoutId = window.setTimeout(() => {
+      void (async () => {
+        setLoading(true);
+        setError('');
+        try {
+          const result = await bookingsApi.list({ signal: controller.signal });
+          if (sequence === requestSequence.current) setBookings(Array.isArray(result.bookings) ? result.bookings : []);
+        } catch (loadError) {
+          if (!isAbortError(loadError) && sequence === requestSequence.current) {
+            setError(loadError instanceof ApiError ? loadError.message : 'Unable to load bookings');
+          }
+        } finally {
+          if (sequence === requestSequence.current) setLoading(false);
+        }
+      })();
+    }, 0);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      requestSequence.current += 1;
+      controller.abort();
+    };
+  }, []);
 
   async function cancel(booking: Booking) {
+    if (cancellationLocks.current.has(booking.id)) return;
+    cancellationLocks.current.add(booking.id);
     setCancelling((current) => ({ ...current, [booking.id]: true }));
     setError('');
     try {
       await bookingsApi.cancel(booking.id);
       await loadBookings();
-      await eventsApi.list();
     } catch (cancelError) {
       setError(cancelError instanceof ApiError ? cancelError.message : 'Unable to cancel booking');
     } finally {
+      cancellationLocks.current.delete(booking.id);
       setCancelling((current) => ({ ...current, [booking.id]: false }));
     }
   }
@@ -45,7 +86,7 @@ export function BookingsPage() {
       {!loading && !error && bookings.length === 0 && <p className="state-message">You have no bookings yet.</p>}
       <div className="booking-list">
         {bookings.map((booking) => {
-          const eventStarted = booking.event ? new Date(booking.event.dateTime).getTime() <= Date.now() : false;
+          const eventStarted = booking.event ? new Date(booking.event.dateTime).getTime() <= now : false;
           const cancellable = booking.status === 'CONFIRMED' && !eventStarted;
           return (
             <article className="booking-card" key={booking.id}>

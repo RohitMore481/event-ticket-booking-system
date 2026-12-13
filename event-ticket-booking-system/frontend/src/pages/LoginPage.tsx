@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { authApi, ApiError } from '../api/client';
 import { saveSession } from '../auth/session';
-import { navigate } from '../navigation';
+import { consumeReturnDestination, navigate } from '../navigation';
 
 export function LoginPage() {
   const [email, setEmail] = useState('');
@@ -11,6 +11,7 @@ export function LoginPage() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
     const nextErrors: typeof errors = {};
     if (!email.trim()) nextErrors.email = 'Email is required';
     if (!password) nextErrors.password = 'Password is required';
@@ -21,9 +22,18 @@ export function LoginPage() {
     try {
       const result = await authApi.login(email, password);
       saveSession(result.token, result.user);
-      navigate('/events');
+      navigate(consumeReturnDestination() ?? '/events');
     } catch (error) {
-      setErrors({ form: error instanceof ApiError ? error.message : 'Unable to sign in' });
+      if (error instanceof ApiError && error.details.length > 0) {
+        const fieldErrors: typeof errors = {};
+        for (const detail of error.details) {
+          if (detail.path === 'email') fieldErrors.email = detail.message;
+          if (detail.path === 'password') fieldErrors.password = detail.message;
+        }
+        setErrors(fieldErrors);
+      } else {
+        setErrors({ form: error instanceof ApiError ? error.message : 'Unable to sign in' });
+      }
     } finally {
       setSubmitting(false);
     }

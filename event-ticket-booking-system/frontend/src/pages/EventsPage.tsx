@@ -1,6 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, bookingsApi, eventsApi } from '../api/client';
 import type { Event } from '../types/api';
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
+}
 
 export function EventsPage() {
   const [events, setEvents] = useState<Event[]>([]);
@@ -16,14 +20,22 @@ export function EventsPage() {
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [submitting, setSubmitting] = useState<Record<string, boolean>>({});
   const [messages, setMessages] = useState<Record<string, string>>({});
+  const [now] = useState(() => Date.now());
+  const requestSequence = useRef(0);
+  const activeRequest = useRef<AbortController | null>(null);
+  const bookingLocks = useRef<Set<string>>(new Set());
 
   async function loadEvents(search = false) {
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const sequence = ++requestSequence.current;
     setLoading(true);
     setError('');
     try {
       if (!search) {
-        const result = await eventsApi.list();
-        setEvents(Array.isArray(result.events) ? result.events : []);
+        const result = await eventsApi.list({ signal: controller.signal });
+        if (sequence === requestSequence.current) setEvents(Array.isArray(result.events) ? result.events : []);
       } else {
         const params = new URLSearchParams();
         if (name) params.set('name', name);
@@ -33,17 +45,44 @@ export function EventsPage() {
         if (endDate) params.set('endDate', new Date(endDate).toISOString());
         if (minPrice) params.set('minPrice', minPrice);
         if (maxPrice) params.set('maxPrice', maxPrice);
-        const result = await eventsApi.search(params);
-        setEvents(Array.isArray(result.events) ? result.events : []);
+        const result = await eventsApi.search(params, { signal: controller.signal });
+        if (sequence === requestSequence.current) setEvents(Array.isArray(result.events) ? result.events : []);
       }
     } catch (loadError) {
-      setError(loadError instanceof ApiError ? loadError.message : 'Unable to load events');
+      if (!isAbortError(loadError) && sequence === requestSequence.current) {
+        setError(loadError instanceof ApiError ? loadError.message : 'Unable to load events');
+      }
     } finally {
-      setLoading(false);
+      if (sequence === requestSequence.current) setLoading(false);
     }
   }
 
-  useEffect(() => { void loadEvents(); }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const sequence = ++requestSequence.current;
+    const timeoutId = window.setTimeout(() => {
+      void (async () => {
+        setLoading(true);
+        setError('');
+        try {
+          const result = await eventsApi.list({ signal: controller.signal });
+          if (sequence === requestSequence.current) setEvents(Array.isArray(result.events) ? result.events : []);
+        } catch (loadError) {
+          if (!isAbortError(loadError) && sequence === requestSequence.current) {
+            setError(loadError instanceof ApiError ? loadError.message : 'Unable to load events');
+          }
+        } finally {
+          if (sequence === requestSequence.current) setLoading(false);
+        }
+      })();
+    }, 0);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      requestSequence.current += 1;
+      controller.abort();
+    };
+  }, []);
 
   function applyFilters(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -52,11 +91,13 @@ export function EventsPage() {
 
   function availability(event: Event): 'SOLD OUT' | 'BOOKING CLOSED' | 'AVAILABLE' {
     if (event.availableSeats === 0) return 'SOLD OUT';
-    if (new Date(event.dateTime).getTime() <= Date.now()) return 'BOOKING CLOSED';
+    if (new Date(event.dateTime).getTime() <= now) return 'BOOKING CLOSED';
     return 'AVAILABLE';
   }
 
   async function book(event: Event) {
+    if (bookingLocks.current.has(event.id)) return;
+
     const quantity = quantities[event.id] ?? 1;
     if (!Number.isInteger(quantity) || quantity < 1) {
       setMessages((current) => ({ ...current, [event.id]: 'Quantity must be a positive whole number' }));
@@ -67,6 +108,7 @@ export function EventsPage() {
       return;
     }
 
+    bookingLocks.current.add(event.id);
     setSubmitting((current) => ({ ...current, [event.id]: true }));
     setMessages((current) => ({ ...current, [event.id]: '' }));
     try {
@@ -76,6 +118,7 @@ export function EventsPage() {
     } catch (bookingError) {
       setMessages((current) => ({ ...current, [event.id]: bookingError instanceof ApiError ? bookingError.message : 'Unable to create booking' }));
     } finally {
+      bookingLocks.current.delete(event.id);
       setSubmitting((current) => ({ ...current, [event.id]: false }));
     }
   }
