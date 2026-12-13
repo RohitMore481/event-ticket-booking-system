@@ -1,5 +1,7 @@
 import 'dotenv/config';
-import { Pool } from 'pg';
+import pg, { Pool } from 'pg';
+
+pg.types.setTypeParser(1700, (value) => Number(value));
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 

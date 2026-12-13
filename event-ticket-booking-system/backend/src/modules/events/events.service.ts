@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../common/database/prisma';
+import { decimalToJsonNumber } from '../../common/serialization/decimal';
 import type {
   AddSeatsInput,
   CreateEventInput,
@@ -43,17 +44,18 @@ function isEventCodeUniqueConstraintError(error: unknown): boolean {
 export async function createEvent(input: CreateEventInput) {
   for (let attempt = 0; attempt < 10; attempt += 1) {
     try {
-      return await prisma.event.create({
+      const event = await prisma.event.create({
         data: {
           eventCode: generateEventCode(),
           name: input.name,
           venue: input.venue,
           category: input.category,
           dateTime: new Date(input.dateTime),
-          ticketPrice: input.ticketPrice,
+          ticketPrice: new Prisma.Decimal(input.ticketPrice),
           availableSeats: input.availableSeats,
         },
       });
+      return serializeEvent(event);
     } catch (error) {
       if (isEventCodeUniqueConstraintError(error)) {
         continue;
@@ -66,56 +68,72 @@ export async function createEvent(input: CreateEventInput) {
 }
 
 export async function updateEvent(id: string, input: UpdateEventInput) {
-  const existing = await prisma.event.findUnique({ where: { id } });
+  return prisma.$transaction(async (tx) => {
+    const existingRows = await tx.$queryRaw<{ id: string }[]>(
+      Prisma.sql`SELECT "id" FROM "events" WHERE "id" = ${id} FOR UPDATE`,
+    );
 
-  if (!existing) {
-    throw new EventNotFoundError();
-  }
-
-  const data: Prisma.EventUpdateInput = {};
-
-  if (input.eventCode !== undefined) data.eventCode = input.eventCode;
-  if (input.name !== undefined) data.name = input.name;
-  if (input.venue !== undefined) data.venue = input.venue;
-  if (input.category !== undefined) data.category = input.category;
-  if (input.dateTime !== undefined) data.dateTime = new Date(input.dateTime);
-  if (input.ticketPrice !== undefined) data.ticketPrice = input.ticketPrice;
-  if (input.availableSeats !== undefined) data.availableSeats = input.availableSeats;
-
-  try {
-    return await prisma.event.update({
-      where: { id },
-      data,
-    });
-  } catch (error) {
-    if (isEventCodeUniqueConstraintError(error)) {
-      throw new DuplicateEventCodeError();
-    }
-
-    if ((error as { code?: string }).code === 'P2025') {
+    if (existingRows.length === 0) {
       throw new EventNotFoundError();
     }
 
-    throw error;
-  }
+    const data: Prisma.EventUpdateInput = {};
+
+    if (input.eventCode !== undefined) data.eventCode = input.eventCode;
+    if (input.name !== undefined) data.name = input.name;
+    if (input.venue !== undefined) data.venue = input.venue;
+    if (input.category !== undefined) data.category = input.category;
+    if (input.dateTime !== undefined) data.dateTime = new Date(input.dateTime);
+    if (input.ticketPrice !== undefined) data.ticketPrice = new Prisma.Decimal(input.ticketPrice);
+    if (input.availableSeats !== undefined) data.availableSeats = input.availableSeats;
+
+    try {
+      const event = await tx.event.update({
+        where: { id },
+        data,
+      });
+      return serializeEvent(event);
+    } catch (error) {
+      if (isEventCodeUniqueConstraintError(error)) {
+        throw new DuplicateEventCodeError();
+      }
+
+      if ((error as { code?: string }).code === 'P2025') {
+        throw new EventNotFoundError();
+      }
+
+      throw error;
+    }
+  });
 }
 
 export async function deleteEvent(id: string): Promise<void> {
-  try {
-    await prisma.event.delete({ where: { id } });
-  } catch (error) {
-    if ((error as { code?: string }).code === 'P2025') {
+  await prisma.$transaction(async (tx) => {
+    const existingRows = await tx.$queryRaw<{ id: string }[]>(
+      Prisma.sql`SELECT "id" FROM "events" WHERE "id" = ${id} FOR UPDATE`,
+    );
+
+    if (existingRows.length === 0) {
       throw new EventNotFoundError();
     }
-    throw error;
-  }
+
+    try {
+      await tx.event.delete({ where: { id } });
+    } catch (error) {
+      if ((error as { code?: string }).code === 'P2025') {
+        throw new EventNotFoundError();
+      }
+      throw error;
+    }
+  });
 }
 
 export async function listUpcomingEvents() {
-  return prisma.event.findMany({
+  const events = await prisma.event.findMany({
     where: { dateTime: { gte: new Date() } },
     orderBy: { dateTime: 'asc' },
   });
+  return events.map(serializeEvent);
 }
 
 export async function searchEvents(input: EventSearchInput) {
@@ -143,22 +161,41 @@ export async function searchEvents(input: EventSearchInput) {
     if (input.maxPrice !== undefined) where.ticketPrice.lte = input.maxPrice;
   }
 
-  return prisma.event.findMany({
+  const events = await prisma.event.findMany({
     where,
     orderBy: { dateTime: 'asc' },
   });
+  return events.map(serializeEvent);
 }
 
 export async function addSeats(id: string, input: AddSeatsInput) {
-  try {
-    return await prisma.event.update({
-      where: { id },
-      data: { availableSeats: { increment: input.seats } },
-    });
-  } catch (error) {
-    if ((error as { code?: string }).code === 'P2025') {
+  return prisma.$transaction(async (tx) => {
+    const existingRows = await tx.$queryRaw<{ id: string }[]>(
+      Prisma.sql`SELECT "id" FROM "events" WHERE "id" = ${id} FOR UPDATE`,
+    );
+
+    if (existingRows.length === 0) {
       throw new EventNotFoundError();
     }
-    throw error;
-  }
+
+    try {
+      const event = await tx.event.update({
+        where: { id },
+        data: { availableSeats: { increment: input.seats } },
+      });
+      return serializeEvent(event);
+    } catch (error) {
+      if ((error as { code?: string }).code === 'P2025') {
+        throw new EventNotFoundError();
+      }
+      throw error;
+    }
+  });
+}
+
+function serializeEvent<T extends { ticketPrice: Prisma.Decimal }>(event: T) {
+  return {
+    ...event,
+    ticketPrice: decimalToJsonNumber(event.ticketPrice),
+  };
 }

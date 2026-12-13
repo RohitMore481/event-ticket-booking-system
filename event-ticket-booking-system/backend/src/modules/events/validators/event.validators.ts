@@ -5,12 +5,21 @@ const eventIdSchema = z.string().regex(
   'Invalid event ID',
 );
 
+const ticketPriceSchema = z.number()
+  .finite()
+  .nonnegative()
+  .max(9_999_999_999.99)
+  .refine(
+    (value) => Math.abs(value * 100 - Math.round(value * 100)) < 0.000001,
+    'Ticket price must have at most two decimal places',
+  );
+
 export const createEventSchema = z.object({
   name: z.string().trim().min(2).max(200),
   venue: z.string().trim().min(2).max(200),
   category: z.string().trim().min(2).max(100),
   dateTime: z.string().datetime({ offset: true }),
-  ticketPrice: z.number().finite().nonnegative(),
+  ticketPrice: ticketPriceSchema,
   availableSeats: z.number().int().nonnegative(),
 });
 
@@ -20,7 +29,7 @@ export const updateEventSchema = z.object({
   venue: z.string().trim().min(2).max(200).optional(),
   category: z.string().trim().min(2).max(100).optional(),
   dateTime: z.string().datetime({ offset: true }).optional(),
-  ticketPrice: z.number().finite().nonnegative().optional(),
+  ticketPrice: ticketPriceSchema.optional(),
   availableSeats: z.number().int().nonnegative().optional(),
 }).refine((value) => Object.keys(value).length > 0, 'At least one field is required');
 

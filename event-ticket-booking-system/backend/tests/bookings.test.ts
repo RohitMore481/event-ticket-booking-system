@@ -548,4 +548,321 @@ describe('Booking Management', () => {
     expect(seats).toBeGreaterThanOrEqual(0);
     expect(seats).toBe(0);
   });
+
+  it('BOOKING-REG-01: simultaneous cancellation restores seats exactly once', async () => {
+    const user = await createAccount();
+    const event = await createEvent({ availableSeats: 5 });
+
+    const booking = await request(app)
+      .post('/api/bookings')
+      .set(authHeaders(user.token))
+      .send({ eventId: event.id, quantity: 2 });
+    expect(booking.status).toBe(201);
+
+    const bookingId = String((booking.body as { booking?: { id?: string } }).booking?.id);
+    const [first, second] = await Promise.all([
+      request(app).post(`/api/bookings/${bookingId}/cancel`).set(authHeaders(user.token)),
+      request(app).post(`/api/bookings/${bookingId}/cancel`).set(authHeaders(user.token)),
+    ]);
+
+    expect(first.status).not.toBe(second.status);
+    expect([first.status, second.status].sort()).toEqual([200, 400]);
+    expect(await getEventSeats(event.id)).toBe(5);
+  });
+
+  it('BOOKING-REG-02: failure after seat deduction rolls back booking and inventory', async () => {
+    const user = await createAccount();
+    const event = await createEvent({ availableSeats: 5 });
+
+    await testPool.query(`
+      CREATE OR REPLACE FUNCTION fail_booking_insert()
+      RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION 'deterministic booking insert failure';
+      END;
+      $$
+    `);
+    await testPool.query(`
+      CREATE TRIGGER fail_booking_insert_trigger
+      BEFORE INSERT ON "bookings"
+      FOR EACH ROW EXECUTE FUNCTION fail_booking_insert()
+    `);
+
+    try {
+      const response = await request(app)
+        .post('/api/bookings')
+        .set(authHeaders(user.token))
+        .send({ eventId: event.id, quantity: 2 });
+
+      expect(response.status).toBe(500);
+      expect(await getEventSeats(event.id)).toBe(5);
+      const persisted = await testPool.query<{ count: string }>(
+        'SELECT COUNT(*)::text AS count FROM "bookings"',
+      );
+      expect(persisted.rows[0]?.count).toBe('0');
+    } finally {
+      await testPool.query('DROP TRIGGER IF EXISTS fail_booking_insert_trigger ON "bookings"');
+      await testPool.query('DROP FUNCTION IF EXISTS fail_booking_insert()');
+    }
+  });
+
+  it('BOOKING-REG-03: cancellation failure rolls back status and seat restoration', async () => {
+    const user = await createAccount();
+    const event = await createEvent({ availableSeats: 5 });
+
+    const booking = await request(app)
+      .post('/api/bookings')
+      .set(authHeaders(user.token))
+      .send({ eventId: event.id, quantity: 2 });
+    expect(booking.status).toBe(201);
+
+    const bookingId = String((booking.body as { booking?: { id?: string } }).booking?.id);
+    await testPool.query(`
+      CREATE OR REPLACE FUNCTION fail_cancel_update()
+      RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.status = 'CANCELLED' THEN
+          RAISE EXCEPTION 'deterministic cancellation failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$
+    `);
+    await testPool.query(`
+      CREATE TRIGGER fail_cancel_update_trigger
+      BEFORE UPDATE ON "bookings"
+      FOR EACH ROW EXECUTE FUNCTION fail_cancel_update()
+    `);
+
+    try {
+      const response = await request(app)
+        .post(`/api/bookings/${bookingId}/cancel`)
+        .set(authHeaders(user.token));
+
+      expect(response.status).toBe(500);
+      expect(await getEventSeats(event.id)).toBe(3);
+      const persisted = await testPool.query<{ status: string }>(
+        'SELECT status::text AS status FROM "bookings" WHERE "id" = $1',
+        [bookingId],
+      );
+      expect(persisted.rows[0]?.status).toBe('CONFIRMED');
+    } finally {
+      await testPool.query('DROP TRIGGER IF EXISTS fail_cancel_update_trigger ON "bookings"');
+      await testPool.query('DROP FUNCTION IF EXISTS fail_cancel_update()');
+    }
+  });
+
+  it('BOOKING-REG-04: lock wait prevents cancellation after event start', async () => {
+    const user = await createAccount();
+    const event = await createEvent({ dateTime: new Date(Date.now() + 60_000), availableSeats: 5 });
+
+    const booking = await request(app)
+      .post('/api/bookings')
+      .set(authHeaders(user.token))
+      .send({ eventId: event.id, quantity: 2 });
+    expect(booking.status).toBe(201);
+
+    const bookingId = String((booking.body as { booking?: { id?: string } }).booking?.id);
+    const client = await testPool.connect();
+    await client.query('BEGIN');
+    await client.query('SELECT "id" FROM "events" WHERE "id" = $1 FOR UPDATE', [event.id]);
+    await client.query('UPDATE "events" SET "dateTime" = clock_timestamp() - interval \'1 second\' WHERE "id" = $1', [event.id]);
+
+    try {
+      const cancellationPromise = (async () => request(app)
+        .post(`/api/bookings/${bookingId}/cancel`)
+        .set(authHeaders(user.token)))();
+
+      let waitedForEventLock = false;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const waiting = await testPool.query<{ waiting: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity
+             WHERE wait_event_type = 'Lock'
+               AND query LIKE '%FROM "events"%'
+           ) AS waiting`,
+        );
+        if (waiting.rows[0]?.waiting) {
+          waitedForEventLock = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      expect(waitedForEventLock).toBe(true);
+      await client.query('COMMIT');
+
+      const cancellation = await cancellationPromise;
+      expect(cancellation.status).toBe(400);
+      expect(await getEventSeats(event.id)).toBe(3);
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+      client.release();
+    }
+  });
+
+  it('BOOKING-REG-04A: lock wait prevents booking after event start', async () => {
+    const user = await createAccount();
+    const event = await createEvent({ dateTime: new Date(Date.now() + 60_000), availableSeats: 5 });
+    const client = await testPool.connect();
+
+    await client.query('BEGIN');
+    await client.query('SELECT "id" FROM "events" WHERE "id" = $1 FOR UPDATE', [event.id]);
+    await client.query('UPDATE "events" SET "dateTime" = clock_timestamp() - interval \'1 second\' WHERE "id" = $1', [event.id]);
+
+    try {
+      const bookingPromise = (async () => request(app)
+        .post('/api/bookings')
+        .set(authHeaders(user.token))
+        .send({ eventId: event.id, quantity: 1 }))();
+
+      let waitedForEventLock = false;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const waiting = await testPool.query<{ waiting: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity
+             WHERE wait_event_type = 'Lock'
+               AND query LIKE '%FROM "events"%'
+           ) AS waiting`,
+        );
+        if (waiting.rows[0]?.waiting) {
+          waitedForEventLock = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      expect(waitedForEventLock).toBe(true);
+      await client.query('COMMIT');
+      const booking = await bookingPromise;
+      expect(booking.status).toBe(400);
+      expect(await getEventSeats(event.id)).toBe(5);
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+      client.release();
+    }
+  });
+
+  it('BOOKING-REG-04B: booking snapshot follows the price selected after the event lock', async () => {
+    const user = await createAccount();
+    const event = await createEvent({ ticketPrice: 19.99, availableSeats: 5 });
+    const client = await testPool.connect();
+
+    await client.query('BEGIN');
+    await client.query('SELECT "id" FROM "events" WHERE "id" = $1 FOR UPDATE', [event.id]);
+    await client.query('UPDATE "events" SET "ticketPrice" = 99.99 WHERE "id" = $1', [event.id]);
+
+    try {
+      const bookingPromise = (async () => request(app)
+        .post('/api/bookings')
+        .set(authHeaders(user.token))
+        .send({ eventId: event.id, quantity: 2 }))();
+
+      let waitedForEventLock = false;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const waiting = await testPool.query<{ waiting: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity
+             WHERE wait_event_type = 'Lock'
+               AND query LIKE '%FROM "events"%'
+           ) AS waiting`,
+        );
+        if (waiting.rows[0]?.waiting) {
+          waitedForEventLock = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      expect(waitedForEventLock).toBe(true);
+      await client.query('COMMIT');
+      const booking = await bookingPromise;
+      expect(booking.status).toBe(201);
+
+      const bookingId = String((booking.body as { booking?: { id?: string } }).booking?.id);
+      const persisted = await testPool.query<{ priceSnapshot: number | string; totalPrice: number | string }>(
+        'SELECT "priceSnapshot", "totalPrice" FROM "bookings" WHERE "id" = $1',
+        [bookingId],
+      );
+      expect(String(persisted.rows[0]?.priceSnapshot)).toBe('99.99');
+      expect(String(persisted.rows[0]?.totalPrice)).toBe('199.98');
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+      client.release();
+    }
+  });
+
+  it('BOOKING-REG-05: booking total and price snapshots are exact decimals', async () => {
+    const user = await createAccount();
+    const event = await createEvent({ ticketPrice: 19.99, availableSeats: 10 });
+
+    const response = await request(app)
+      .post('/api/bookings')
+      .set(authHeaders(user.token))
+      .send({ eventId: event.id, quantity: 3 });
+
+    expect(response.status).toBe(201);
+    const bookingId = String((response.body as { booking?: { id?: string } }).booking?.id);
+    const persisted = await testPool.query<{ priceSnapshot: number | string; totalPrice: number | string }>(
+      'SELECT "priceSnapshot", "totalPrice" FROM "bookings" WHERE "id" = $1',
+      [bookingId],
+    );
+    expect(String(persisted.rows[0]?.priceSnapshot)).toBe('19.99');
+    expect(String(persisted.rows[0]?.totalPrice)).toBe('59.97');
+  });
+
+  it('BOOKING-REG-06: event, booking, and cancellation timestamps are timestamptz', async () => {
+    const columnTypes = await testPool.query<{ tableName: string; columnName: string; dataType: string }>(
+      `SELECT table_name AS "tableName", column_name AS "columnName", data_type AS "dataType"
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND ((table_name = 'events' AND column_name = 'dateTime')
+           OR (table_name = 'bookings' AND column_name IN ('createdAt', 'cancelledAt')))`,
+    );
+
+    expect(columnTypes.rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tableName: 'events', columnName: 'dateTime', dataType: 'timestamp with time zone' }),
+      expect.objectContaining({ tableName: 'bookings', columnName: 'createdAt', dataType: 'timestamp with time zone' }),
+      expect.objectContaining({ tableName: 'bookings', columnName: 'cancelledAt', dataType: 'timestamp with time zone' }),
+    ]));
+  });
+
+  it('BOOKING-REG-07: monetary columns use NUMERIC instead of floating-point types', async () => {
+    const types = await testPool.query<{ tableName: string; columnName: string; dataType: string }>(
+      `SELECT table_name AS "tableName", column_name AS "columnName", data_type AS "dataType"
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND ((table_name = 'events' AND column_name = 'ticketPrice')
+           OR (table_name = 'bookings' AND column_name IN ('priceSnapshot', 'totalPrice')))`,
+    );
+
+    expect(types.rows).toHaveLength(3);
+    for (const type of types.rows) {
+      expect(type.dataType).toBe('numeric');
+    }
+  });
+
+  it('BOOKING-REG-06A: equivalent timestamp offsets preserve the same PostgreSQL instant', async () => {
+    const offsetInstant = '2026-12-14T10:00:00+05:30';
+    const utcInstant = '2026-12-14T04:30:00Z';
+
+    await testPool.query(`
+      INSERT INTO "events"
+        ("id", "eventCode", "name", "venue", "category", "dateTime", "ticketPrice", "availableSeats", "createdAt", "updatedAt")
+      VALUES
+        ('tz-offset-test', 'TZ-OFFSET', 'Timezone Offset Event', 'Test Venue', 'Technology', $1::timestamptz, 100, 10, clock_timestamp(), clock_timestamp()),
+        ('tz-utc-test', 'TZ-UTC', 'Timezone UTC Event', 'Test Venue', 'Technology', $2::timestamptz, 100, 10, clock_timestamp(), clock_timestamp())
+    `, [offsetInstant, utcInstant]);
+
+    const persisted = await testPool.query<{ id: string; epoch: string }>(
+      `SELECT "id", EXTRACT(EPOCH FROM "dateTime")::text AS epoch
+       FROM "events"
+       WHERE "id" IN ('tz-offset-test', 'tz-utc-test')
+       ORDER BY "id"`,
+    );
+
+    expect(persisted.rows).toHaveLength(2);
+    expect(persisted.rows[0]?.epoch).toBe(persisted.rows[1]?.epoch);
+    expect(Number(persisted.rows[0]?.epoch)).toBe(new Date(utcInstant).getTime() / 1000);
+  });
 });

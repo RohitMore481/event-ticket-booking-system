@@ -25,11 +25,11 @@ model Event {
   name          String
   venue         String
   category      String
-  dateTime      DateTime
-  ticketPrice   Float
+  dateTime      DateTime @db.Timestamptz(3)
+  ticketPrice   Decimal  @db.Decimal(12, 2)
   availableSeats Int
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
   bookings      Booking[]
 
   @@index([name])
@@ -50,12 +50,12 @@ model Booking {
   userId        String
   eventId       String
   quantity      Int
-  priceSnapshot Float
-  totalPrice    Float
+  priceSnapshot Decimal       @db.Decimal(12, 2)
+  totalPrice    Decimal       @db.Decimal(12, 2)
   status        BookingStatus @default(CONFIRMED)
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
-  cancelledAt   DateTime?
+  createdAt     DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime      @updatedAt @db.Timestamptz(3)
+  cancelledAt   DateTime?     @db.Timestamptz(3)
   user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   event         Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
 

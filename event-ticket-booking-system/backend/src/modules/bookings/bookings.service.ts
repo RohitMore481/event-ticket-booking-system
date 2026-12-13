@@ -1,5 +1,7 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../common/database/prisma';
 import type { CreateBookingInput } from './bookings.validators';
+import { decimalToJsonNumber } from '../../common/serialization/decimal';
 
 export class BookingValidationError extends Error {}
 export class EventSoldOutError extends Error {
@@ -21,15 +23,38 @@ export class BookingAlreadyCancelledError extends Error {
   constructor() { super('Booking is already cancelled'); }
 }
 
+interface LockedEvent {
+  id: string;
+  dateTime: Date;
+  ticketPrice: Prisma.Decimal;
+  availableSeats: number;
+}
+
+interface LockedBooking {
+  id: string;
+  userId: string;
+  eventId: string;
+  quantity: number;
+  status: 'CONFIRMED' | 'CANCELLED';
+}
+
 export async function createBooking(userId: string, input: CreateBookingInput) {
-  const now = new Date();
-
   return prisma.$transaction(async (tx) => {
-    const event = await tx.event.findUnique({
-      where: { id: input.eventId },
-    });
+    const lockedEvents = await tx.$queryRaw<LockedEvent[]>(
+      Prisma.sql`SELECT "id", "dateTime", "ticketPrice", "availableSeats"
+                 FROM "events" WHERE "id" = ${input.eventId}
+                 FOR UPDATE`,
+    );
 
+    const event = lockedEvents[0];
     if (!event) throw new EventNotFoundError();
+
+    const databaseTimes = await tx.$queryRaw<{ now: Date }[]>(
+      Prisma.sql`SELECT clock_timestamp() AS "now"`,
+    );
+    const now = databaseTimes[0]?.now;
+    if (!now) throw new Error('Unable to obtain database time');
+
     if (event.dateTime.getTime() <= now.getTime()) throw new EventClosedError();
     if (event.availableSeats === 0) throw new EventSoldOutError();
     if (event.availableSeats < input.quantity) {
@@ -39,7 +64,6 @@ export async function createBooking(userId: string, input: CreateBookingInput) {
     const seatUpdate = await tx.event.updateMany({
       where: {
         id: event.id,
-        dateTime: { gt: now },
         availableSeats: { gte: input.quantity },
       },
       data: {
@@ -48,39 +72,35 @@ export async function createBooking(userId: string, input: CreateBookingInput) {
     });
 
     if (seatUpdate.count !== 1) {
-      const latest = await tx.event.findUnique({
-        where: { id: event.id },
-        select: { availableSeats: true, dateTime: true },
-      });
-
-      if (!latest) throw new EventNotFoundError();
-      if (latest.dateTime.getTime() <= now.getTime()) throw new EventClosedError();
-      if (latest.availableSeats === 0) throw new EventSoldOutError();
       throw new BookingValidationError('Not enough available seats');
     }
+
+    const ticketPrice = new Prisma.Decimal(event.ticketPrice.toString());
+    const totalPrice = ticketPrice.mul(input.quantity);
 
     const booking = await tx.booking.create({
       data: {
         userId,
         eventId: event.id,
         quantity: input.quantity,
-        priceSnapshot: event.ticketPrice,
-        totalPrice: event.ticketPrice * input.quantity,
+        priceSnapshot: ticketPrice,
+        totalPrice,
         status: 'CONFIRMED',
       },
       include: { event: true },
     });
 
-    return booking;
+    return serializeBooking(booking);
   });
 }
 
 export async function getUserBookings(userId: string) {
-  return prisma.booking.findMany({
+  const bookings = await prisma.booking.findMany({
     where: { userId },
     include: { event: true },
     orderBy: { createdAt: 'desc' },
   });
+  return bookings.map(serializeBooking);
 }
 
 export async function getBookingById(userId: string, bookingId: string) {
@@ -91,24 +111,38 @@ export async function getBookingById(userId: string, bookingId: string) {
 
   if (!booking) throw new BookingNotFoundError();
   if (booking.userId !== userId) throw new BookingForbiddenError();
-  return booking;
+  return serializeBooking(booking);
 }
 
 export async function cancelBooking(userId: string, bookingId: string) {
-  const now = new Date();
-
   return prisma.$transaction(async (tx) => {
-    const booking = await tx.booking.findUnique({
-      where: { id: bookingId },
-      include: { event: true },
-    });
+    const lockedBookings = await tx.$queryRaw<LockedBooking[]>(
+      Prisma.sql`SELECT "id", "userId", "eventId", "quantity", "status"
+                 FROM "bookings" WHERE "id" = ${bookingId}
+                 FOR UPDATE`,
+    );
 
+    const booking = lockedBookings[0];
     if (!booking) throw new BookingNotFoundError();
     if (booking.userId !== userId) throw new BookingForbiddenError();
     if (booking.status === 'CANCELLED') throw new BookingAlreadyCancelledError();
-    if (booking.event.dateTime.getTime() <= now.getTime()) {
-      throw new EventClosedError();
-    }
+
+    const lockedEvents = await tx.$queryRaw<LockedEvent[]>(
+      Prisma.sql`SELECT "id", "dateTime", "ticketPrice", "availableSeats"
+                 FROM "events" WHERE "id" = ${booking.eventId}
+                 FOR UPDATE`,
+    );
+
+    const event = lockedEvents[0];
+    if (!event) throw new EventNotFoundError();
+
+    const databaseTimes = await tx.$queryRaw<{ now: Date }[]>(
+      Prisma.sql`SELECT clock_timestamp() AS "now"`,
+    );
+    const now = databaseTimes[0]?.now;
+    if (!now) throw new Error('Unable to obtain database time');
+
+    if (event.dateTime.getTime() <= now.getTime()) throw new EventClosedError();
 
     const statusUpdate = await tx.booking.updateMany({
       where: {
@@ -131,9 +165,34 @@ export async function cancelBooking(userId: string, bookingId: string) {
       },
     });
 
-    return tx.booking.findUnique({
+    const cancelled = await tx.booking.findUnique({
       where: { id: bookingId },
       include: { event: true },
     });
+
+    if (!cancelled) throw new BookingNotFoundError();
+    return serializeBooking(cancelled);
   });
+}
+
+interface SerializableBooking {
+  priceSnapshot: Prisma.Decimal;
+  totalPrice: Prisma.Decimal;
+  event?: { ticketPrice: Prisma.Decimal } & Record<string, unknown>;
+}
+
+function serializeBooking<T extends SerializableBooking>(booking: T) {
+  return {
+    ...booking,
+    priceSnapshot: decimalToJsonNumber(booking.priceSnapshot),
+    totalPrice: decimalToJsonNumber(booking.totalPrice),
+    ...(booking.event
+      ? {
+          event: {
+            ...booking.event,
+            ticketPrice: decimalToJsonNumber(booking.event.ticketPrice),
+          },
+        }
+      : {}),
+  };
 }
